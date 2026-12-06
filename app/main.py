@@ -24,7 +24,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await engine.dispose()
 
 
-app = FastAPI(title="Pulseboard API", lifespan=lifespan)
+app = FastAPI(title="Multi-Tenant Issue Tracker API", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(organizations_router)
 app.include_router(projects_router)

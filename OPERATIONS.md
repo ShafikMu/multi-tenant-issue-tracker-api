@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-This is a portfolio runbook, not evidence that Pulseboard is deployed or production-ready. No hosting provider, production database, object store, secret manager, on-call contact, or deployment pipeline has been configured. Provider-specific setup is intentionally deferred.
+This is a portfolio runbook, not evidence that the Multi-Tenant Issue Tracker API is deployed or production-ready. No hosting provider, production database, object store, secret manager, on-call contact, or deployment pipeline has been configured. Provider-specific setup is intentionally deferred.
 
 Initial recovery objectives for planning are **RPO: 24 hours** and **RTO: 4 hours**. These are provisional targets and must be reviewed before any real deployment. Backup retention, backup region, and incident contacts also need explicit approval.
 

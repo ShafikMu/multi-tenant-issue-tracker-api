@@ -1,9 +1,13 @@
-# Pulseboard API
+# Multi-Tenant Issue Tracker API
 
-Pulseboard is a Python API backend for a multi-tenant issue-tracking service. It
-demonstrates organization-scoped access control, optimistic concurrency, audit
-events, and a separately run background worker. It is a portfolio project, not a
-deployed or production-certified service.
+[![Tests](https://github.com/ShafikMu/multi-tenant-issue-tracker-api/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/ShafikMu/multi-tenant-issue-tracker-api/actions/workflows/tests.yml)
+[![Python 3.13+](https://img.shields.io/badge/Python-3.13%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+This Python API backend for a multi-tenant issue-tracking service demonstrates
+organization-scoped access control, optimistic concurrency, audit events, and a
+separately run background worker. It is a portfolio project, not a deployed or
+production-certified service.
 
 ## What it includes
 
@@ -24,6 +28,31 @@ deployed or production-certified service.
 
 Python 3.13+, FastAPI, SQLModel/SQLAlchemy, PostgreSQL, Redis, ARQ, Alembic, and
 `uv`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client[Client] --> API[FastAPI API]
+    API -->|RLS-scoped queries and transactional outbox| DB[(PostgreSQL)]
+    API -->|Rate limits and login backoff| Redis[(Redis)]
+    DB -->|Pending audit events| Worker[ARQ audit worker]
+    Worker -->|Append audit history| DB
+```
+
+Business changes and their audit-outbox events are committed together. The
+worker ingests pending events in bounded batches and retries failures.
+
+## API surface
+
+| Area | Base path |
+| --- | --- |
+| Authentication | `/auth` |
+| Organizations and memberships | `/organizations` |
+| Projects | `/organizations/{org_id}/projects` |
+| Issues | `/organizations/{org_id}/projects/{project_id}/issues` |
+| Comments | `/organizations/{org_id}/projects/{project_id}/issues/{issue_id}/comments` |
+| Audit history | `/organizations/{org_id}/audit-logs` |
 
 ## Local development
 
@@ -90,9 +119,9 @@ ends in `_test`, plus the restricted `pulseboard_app` and `pulseboard_worker`
 roles. Set `TEST_DATABASE_URL` to that database, then enable the tests:
 
 ```powershell
-$env:PULSEBOARD_RUN_INTEGRATION = "1"
+$env:ISSUE_TRACKER_RUN_INTEGRATION = "1"
 uv run python -m pytest -q --cov=app --cov-report=term
-Remove-Item Env:PULSEBOARD_RUN_INTEGRATION
+Remove-Item Env:ISSUE_TRACKER_RUN_INTEGRATION
 ```
 
 CI runs the integration suite with a 70% application coverage floor, Ruff lint

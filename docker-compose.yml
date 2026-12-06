@@ -1,7 +1,7 @@
 services:
   db:
     image: postgres:19-alpine
-    container_name: pulseboard_db
+    container_name: multi-tenant-issue-tracker-api-db
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: devpassword
@@ -18,7 +18,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: pulseboard_redis
+    container_name: multi-tenant-issue-tracker-api-redis
     ports:
       - "6379:6379"
     healthcheck:
@@ -33,7 +33,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    container_name: pulseboard_worker
+    container_name: multi-tenant-issue-tracker-api-worker
     restart: unless-stopped
     init: true
     env_file:

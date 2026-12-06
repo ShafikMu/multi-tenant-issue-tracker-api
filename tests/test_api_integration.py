@@ -12,8 +12,8 @@ import pytest
 import pytest_asyncio
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("PULSEBOARD_RUN_INTEGRATION") != "1",
-    reason="Set PULSEBOARD_RUN_INTEGRATION=1 to run PostgreSQL/Redis integration tests",
+    os.environ.get("ISSUE_TRACKER_RUN_INTEGRATION") != "1",
+    reason="Set ISSUE_TRACKER_RUN_INTEGRATION=1 to run PostgreSQL/Redis integration tests",
 )
 
 

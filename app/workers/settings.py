@@ -22,4 +22,4 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_jobs = 1
     health_check_interval = 15
-    health_check_key = "pulseboard:arq:audit:health"
+    health_check_key = "multi-tenant-issue-tracker-api:arq:audit:health"
