@@ -497,6 +497,103 @@ async def test_logout_all_revokes_every_user_session(
 
 
 @pytest.mark.asyncio
+async def test_auth_session_redis_checks_do_not_hold_a_database_transaction(
+    api_client: Any,
+    test_database: IntegrationDatabase,
+    tracked_resources: TrackedResources,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.dependencies import _get_current_user
+
+    user_id, _, _ = await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Session Cache User",
+    )
+    session_id, access_token = next(iter(tracked_resources.access_tokens.items()))
+    assert session_id in tracked_resources.session_ids
+    redis_client = tracked_resources.redis_client
+    assert redis_client is not None
+
+    async with test_database.sessions() as session:
+        original_get = redis_client.get
+        original_set = redis_client.set
+
+        async def checked_get(key: str) -> str | None:
+            assert not session.in_transaction()
+            return await original_get(key)
+
+        async def checked_set(name: str, value: str, *, ex: int) -> Any:
+            assert not session.in_transaction()
+            return await original_set(name, value, ex=ex)
+
+        monkeypatch.setattr(redis_client, "get", checked_get)
+        monkeypatch.setattr(redis_client, "set", checked_set)
+
+        user = await _get_current_user(
+            access_token,
+            session,
+            redis_client,
+            force_database_check=False,
+        )
+
+    assert user.id == user_id
+
+
+@pytest.mark.asyncio
+async def test_login_revokes_persisted_session_when_counter_clear_fails(
+    api_client: Any,
+    test_database: IntegrationDatabase,
+    tracked_resources: TrackedResources,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from sqlalchemy import text
+
+    from app.services.auth_service import auth_session_revocation_key
+
+    email = f"api-test-{uuid.uuid4().hex}@example.com"
+    password = "Integration-Test-Password-123!"
+    tracked_resources.emails.add(email)
+    registration = await api_client.post(
+        "/auth/register",
+        json={
+            "email": email,
+            "full_name": "Login Revocation User",
+            "password": password,
+        },
+    )
+    assert registration.status_code == 201, registration.text
+    user_id = uuid.UUID(registration.json()["id"])
+
+    async def fail_clear_login_failures(*_args: Any, **_kwargs: Any) -> None:
+        raise RedisConnectionError("Simulated Redis failure")
+
+    monkeypatch.setattr(
+        "app.routers.auth.clear_login_failures",
+        fail_clear_login_failures,
+    )
+    response = await api_client.post(
+        "/auth/token",
+        data={"username": email, "password": password},
+    )
+    assert response.status_code == 503
+
+    async with test_database.admin_engine.connect() as connection:
+        result = await connection.execute(
+            text("SELECT id, revoked_at FROM auth_sessions WHERE user_id = :user_id"),
+            {"user_id": user_id},
+        )
+        session_id, revoked_at = result.one()
+
+    assert revoked_at is not None
+    tracked_resources.session_ids.add(session_id)
+    redis_client = tracked_resources.redis_client
+    assert redis_client is not None
+    assert await redis_client.get(auth_session_revocation_key(session_id)) == "1"
+
+
+@pytest.mark.asyncio
 async def test_admin_action_checks_session_in_postgres_even_with_cached_status(
     api_client: Any,
     test_database: IntegrationDatabase,

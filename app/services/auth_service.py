@@ -108,6 +108,8 @@ async def is_auth_session_active(
         return False
     if auth_session.revoked_at is not None or auth_session.expires_at <= now:
         if auth_session.revoked_at is not None and auth_session.expires_at > now:
+            # Release the read transaction before updating Redis.
+            await session.commit()
             await _cache_session_revocation(redis_client, auth_session)
         return False
 
@@ -119,6 +121,8 @@ async def is_auth_session_active(
                 math.ceil((auth_session.expires_at - now).total_seconds()),
             ),
         )
+        # Release the read transaction before populating the Redis cache.
+        await session.commit()
         try:
             await redis_client.set(auth_session_cache_key(session_id), "1", ex=ttl)
         except RedisError:

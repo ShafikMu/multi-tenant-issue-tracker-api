@@ -55,9 +55,6 @@ async def _get_current_user(
         auth_session_id = UUID(session_subject)
     except (InvalidTokenError, ValueError) as exc:
         raise _credentials_exception() from exc
-    user = await session.get(User, user_id)
-    if user is None or not user.is_active:
-        raise _credentials_exception()
     if not await is_auth_session_active(
         session,
         redis_client,
@@ -65,6 +62,9 @@ async def _get_current_user(
         user_id,
         force_database_check=force_database_check,
     ):
+        raise _credentials_exception()
+    user = await session.get(User, user_id)
+    if user is None or not user.is_active:
         raise _credentials_exception()
     await set_rls_context(session, user_id=user.id)
     return user
