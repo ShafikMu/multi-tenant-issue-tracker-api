@@ -7,11 +7,17 @@ from app.core.login_throttle import (
     clear_login_failures,
     record_failed_login,
 )
-from app.core.redis import rate_limit
+from app.core.redis import WRITE_RATE_LIMIT, rate_limit
 from app.db.session import SessionDependency
-from app.dependencies import RedisDependency
-from app.schemas.user import Token, UserCreate, UserPublic
-from app.services.auth_service import issue_token, register_user
+from app.dependencies import FreshCurrentUser, RedisDependency
+from app.schemas.user import RefreshTokenRequest, Token, UserCreate, UserPublic
+from app.services.auth_service import (
+    issue_token,
+    refresh_access_token,
+    register_user,
+    revoke_refresh_session,
+    revoke_user_sessions,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -117,8 +123,65 @@ async def login(
     try:
         await clear_login_failures(redis_client, form_data.username)
     except RedisError as exc:
+        await revoke_refresh_session(
+            session,
+            redis_client,
+            token.refresh_token,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=AUTH_UNAVAILABLE_DETAIL,
         ) from exc
     return token
+
+
+@router.post(
+    "/refresh",
+    response_model=Token,
+    dependencies=[LOGIN_RATE_LIMIT],
+    responses={
+        401: {"description": "Refresh token is invalid or expired"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Authentication rate limiting is unavailable"},
+    },
+)
+async def refresh(
+    payload: RefreshTokenRequest,
+    session: SessionDependency,
+    redis_client: RedisDependency,
+) -> Token:
+    return await refresh_access_token(
+        session,
+        redis_client,
+        payload.refresh_token,
+    )
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[WRITE_RATE_LIMIT],
+)
+async def logout(
+    payload: RefreshTokenRequest,
+    session: SessionDependency,
+    redis_client: RedisDependency,
+) -> None:
+    await revoke_refresh_session(
+        session,
+        redis_client,
+        payload.refresh_token,
+    )
+
+
+@router.post(
+    "/logout-all",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[WRITE_RATE_LIMIT],
+)
+async def logout_all(
+    current_user: FreshCurrentUser,
+    session: SessionDependency,
+    redis_client: RedisDependency,
+) -> None:
+    await revoke_user_sessions(session, redis_client, current_user.id)

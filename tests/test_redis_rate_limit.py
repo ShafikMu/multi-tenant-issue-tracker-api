@@ -138,8 +138,16 @@ async def test_login_counter_clear_fails_closed_when_redis_is_unavailable(
 
     monkeypatch.setattr(
         "app.routers.auth.issue_token",
-        AsyncMock(return_value=Token(access_token="test-token", token_type="bearer")),
+        AsyncMock(
+            return_value=Token(
+                access_token="test-token",
+                refresh_token="test-refresh-token",
+                token_type="bearer",
+            )
+        ),
     )
+    revoke_session = AsyncMock()
+    monkeypatch.setattr("app.routers.auth.revoke_refresh_session", revoke_session)
     with pytest.raises(HTTPException) as exc_info:
         await login(
             session=AsyncMock(),
@@ -151,3 +159,4 @@ async def test_login_counter_clear_fails_closed_when_redis_is_unavailable(
         )
 
     assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    revoke_session.assert_awaited_once()

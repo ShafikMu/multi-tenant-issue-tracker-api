@@ -1,4 +1,6 @@
+import secrets
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +24,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 def create_access_token(
     subject: UUID | str,
+    session_id: UUID | str,
     expires_delta: timedelta | None = None,
 ) -> str:
     expiry = datetime.now(UTC) + (
@@ -29,12 +32,20 @@ def create_access_token(
         if expires_delta is not None
         else timedelta(minutes=settings.access_token_expire_minutes)
     )
-    payload = {"sub": str(subject), "exp": expiry}
+    payload = {"sub": str(subject), "sid": str(session_id), "exp": expiry}
     return jwt.encode(
         payload,
         settings.secret_key,
         algorithm=settings.algorithm,
     )
+
+
+def create_refresh_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    return sha256(token.encode("utf-8")).hexdigest()
 
 
 def decode_access_token(token: str) -> dict[str, Any]:

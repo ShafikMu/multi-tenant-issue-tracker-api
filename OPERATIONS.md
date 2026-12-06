@@ -109,6 +109,20 @@ For an incident:
 
 Redis rate-limit and failed-login counters are ephemeral and are not part of PostgreSQL backups. A Redis loss can reset these counters; authentication rate limiting fails closed during Redis errors, while ordinary API rate limiting intentionally fails open and logs a warning.
 
+PostgreSQL is authoritative for authentication sessions and refresh-token state.
+Redis caches active-session checks for 10 seconds and stores revocation markers
+to make logout immediate. If Redis is unavailable or its cache is lost, session
+checks fall back to PostgreSQL; a lost cache cannot restore a revoked database
+session. Organization admin/owner actions check session and membership state
+directly in PostgreSQL. Keep Redis private to the application network and
+monitor it: stale active-session cache entries can be honored for at most 10
+seconds when a revocation marker cannot be written.
+
+Refresh tokens are high-entropy values stored as SHA-256 hashes and rotated
+after each successful refresh. Reuse of a previously rotated token revokes the
+entire session. Clients must serialize refresh requests to avoid treating
+simultaneous refresh attempts as token reuse.
+
 ## Open decisions before deployment
 
 - Select a hosting platform and production database provider.

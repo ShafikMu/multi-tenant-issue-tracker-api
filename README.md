@@ -13,6 +13,9 @@ production-certified service.
 
 - FastAPI endpoints for registration, bearer-token authentication,
   organizations and memberships, projects, issues, comments, and audit history.
+- 15-minute access tokens and rotating refresh tokens for 30-day
+  PostgreSQL-backed sessions, with Redis session-status caching and explicit
+  session revocation.
 - PostgreSQL row-level security (RLS) and organization-role authorization.
 - Versioned updates: clients send `expected_version`; stale writes receive
   `409 Conflict`.
@@ -53,6 +56,11 @@ worker ingests pending events in bounded batches and retries failures.
 | Issues | `/organizations/{org_id}/projects/{project_id}/issues` |
 | Comments | `/organizations/{org_id}/projects/{project_id}/issues/{issue_id}/comments` |
 | Audit history | `/organizations/{org_id}/audit-logs` |
+
+Authentication includes `POST /auth/token`, `POST /auth/refresh`,
+`POST /auth/logout`, and `POST /auth/logout-all`. Refresh tokens rotate on use;
+reusing a rotated token revokes its session. Tokens are returned in JSON;
+clients must protect refresh tokens in secure storage.
 
 ## Local development
 
@@ -146,9 +154,12 @@ GET /organizations/{org_id}/projects?limit=20&offset=0
 ## Scope and deployment status
 
 This repository contains an API and background worker, not a frontend. It does
-not currently implement password recovery, email verification, or token
-refresh/revocation. It has no production hosting provider, production
-credentials, deployment pipeline, or provider-level backup/restore drills.
+not currently implement password recovery or email verification. Auth sessions
+are stored in PostgreSQL; Redis caches active-session checks for 10 seconds and
+holds explicit revocation keys. High-privilege organization actions check the
+session and membership directly in PostgreSQL. It has no production hosting
+provider, production credentials, deployment pipeline, or provider-level
+backup/restore drills.
 `OPERATIONS.md` describes provisional recovery objectives and procedures for
 future evaluation; they are not evidence of a deployed recovery setup.
 

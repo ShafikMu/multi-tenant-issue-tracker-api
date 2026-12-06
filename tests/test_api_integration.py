@@ -21,6 +21,10 @@ pytestmark = pytest.mark.skipif(
 class TrackedResources:
     emails: set[str] = field(default_factory=set)
     organization_ids: set[uuid.UUID] = field(default_factory=set)
+    session_ids: set[uuid.UUID] = field(default_factory=set)
+    refresh_tokens: dict[uuid.UUID, str] = field(default_factory=dict)
+    access_tokens: dict[uuid.UUID, str] = field(default_factory=dict)
+    redis_client: Any | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -200,8 +204,13 @@ async def api_client(
     from app.db.session import get_session
     from app.dependencies import get_redis
     from app.main import app
+    from app.services.auth_service import (
+        auth_session_cache_key,
+        auth_session_revocation_key,
+    )
 
     redis_client = redis.from_url(settings.redis_url, decode_responses=True)
+    tracked_resources.redis_client = redis_client
     client_host = f"test-{uuid.uuid4().hex}"
 
     async def get_test_session():
@@ -246,6 +255,11 @@ async def api_client(
             ]
             if rate_limit_keys:
                 await redis_client.delete(*rate_limit_keys)
+            for session_id in tracked_resources.session_ids:
+                await redis_client.delete(
+                    auth_session_cache_key(session_id),
+                    auth_session_revocation_key(session_id),
+                )
         finally:
             try:
                 await redis_client.aclose()
@@ -305,6 +319,8 @@ async def register_and_login(
     *,
     full_name: str,
 ) -> tuple[uuid.UUID, str, dict[str, str]]:
+    from app.core.security import decode_access_token
+
     email = f"api-test-{uuid.uuid4().hex}@example.com"
     password = "Integration-Test-Password-123!"
     tracked_resources.emails.add(email)
@@ -324,11 +340,218 @@ async def register_and_login(
         data={"username": email, "password": password},
     )
     assert login.status_code == 200, login.text
+    access_token = login.json()["access_token"]
+    session_id = uuid.UUID(decode_access_token(access_token)["sid"])
+    tracked_resources.session_ids.add(session_id)
+    tracked_resources.refresh_tokens[session_id] = login.json()["refresh_token"]
+    tracked_resources.access_tokens[session_id] = access_token
     return (
         uuid.UUID(registration.json()["id"]),
         email,
         {"Authorization": f"Bearer {login.json()['access_token']}"},
     )
+
+
+@pytest.mark.asyncio
+async def test_refresh_rotation_reuse_revokes_the_session(
+    api_client: Any,
+    tracked_resources: TrackedResources,
+) -> None:
+    from app.services.auth_service import auth_session_revocation_key
+
+    await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Refresh Token User",
+    )
+    session_id, original_refresh_token = next(
+        iter(tracked_resources.refresh_tokens.items())
+    )
+
+    refreshed = await api_client.post(
+        "/auth/refresh",
+        json={"refresh_token": original_refresh_token},
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["refresh_token"] != original_refresh_token
+    refreshed_headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+    valid_access = await api_client.get("/organizations", headers=refreshed_headers)
+    assert valid_access.status_code == 200, valid_access.text
+
+    replayed = await api_client.post(
+        "/auth/refresh",
+        json={"refresh_token": original_refresh_token},
+    )
+    assert replayed.status_code == 401
+
+    new_headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+    protected = await api_client.get("/organizations", headers=new_headers)
+    assert protected.status_code == 401
+
+    redis_client = tracked_resources.redis_client
+    assert redis_client is not None
+    assert await redis_client.get(auth_session_revocation_key(session_id)) == "1"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_requests_revoke_on_token_reuse(
+    api_client: Any,
+    tracked_resources: TrackedResources,
+) -> None:
+    import asyncio
+
+    await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Concurrent Refresh User",
+    )
+    _, refresh_token = next(iter(tracked_resources.refresh_tokens.items()))
+
+    responses = await asyncio.gather(
+        api_client.post("/auth/refresh", json={"refresh_token": refresh_token}),
+        api_client.post("/auth/refresh", json={"refresh_token": refresh_token}),
+    )
+
+    assert sorted(response.status_code for response in responses) == [200, 401]
+    successful = next(response for response in responses if response.status_code == 200)
+    protected = await api_client.get(
+        "/organizations",
+        headers={"Authorization": f"Bearer {successful.json()['access_token']}"},
+    )
+    assert protected.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_the_refresh_session(
+    api_client: Any,
+    tracked_resources: TrackedResources,
+) -> None:
+    from app.services.auth_service import auth_session_revocation_key
+
+    _, _, headers = await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Logout User",
+    )
+    session_id, refresh_token = next(iter(tracked_resources.refresh_tokens.items()))
+
+    logged_out = await api_client.post(
+        "/auth/logout",
+        json={"refresh_token": refresh_token},
+    )
+    assert logged_out.status_code == 204
+
+    protected = await api_client.get("/organizations", headers=headers)
+    assert protected.status_code == 401
+    redis_client = tracked_resources.redis_client
+    assert redis_client is not None
+    assert await redis_client.get(auth_session_revocation_key(session_id)) == "1"
+
+
+@pytest.mark.asyncio
+async def test_logout_all_revokes_every_user_session(
+    api_client: Any,
+    tracked_resources: TrackedResources,
+) -> None:
+    from app.core.security import decode_access_token
+
+    _, email, first_headers = await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Logout All User",
+    )
+    second_login = await api_client.post(
+        "/auth/token",
+        data={
+            "username": email,
+            "password": "Integration-Test-Password-123!",
+        },
+    )
+    assert second_login.status_code == 200, second_login.text
+    second_access_token = second_login.json()["access_token"]
+    second_session_id = uuid.UUID(decode_access_token(second_access_token)["sid"])
+    tracked_resources.session_ids.add(second_session_id)
+    tracked_resources.refresh_tokens[second_session_id] = second_login.json()[
+        "refresh_token"
+    ]
+    tracked_resources.access_tokens[second_session_id] = second_access_token
+
+    logged_out = await api_client.post("/auth/logout-all", headers=first_headers)
+    assert logged_out.status_code == 204
+
+    first_session_id = next(
+        session_id
+        for session_id in tracked_resources.session_ids
+        if session_id != second_session_id
+    )
+    for session_id in (first_session_id, second_session_id):
+        response = await api_client.get(
+            "/organizations",
+            headers={
+                "Authorization": (
+                    f"Bearer {tracked_resources.access_tokens[session_id]}"
+                )
+            },
+        )
+        assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_action_checks_session_in_postgres_even_with_cached_status(
+    api_client: Any,
+    test_database: IntegrationDatabase,
+    tracked_resources: TrackedResources,
+) -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import update
+
+    from app.db.models.auth_session import AuthSession
+    from app.services.auth_service import auth_session_cache_key
+
+    _, _, headers = await register_and_login(
+        api_client,
+        tracked_resources,
+        full_name="Cached Session Owner",
+    )
+    organization = await api_client.post(
+        "/organizations",
+        json={
+            "name": "Fresh Session Check",
+            "slug": f"fresh-session-{uuid.uuid4().hex[:12]}",
+        },
+        headers=headers,
+    )
+    assert organization.status_code == 201, organization.text
+    organization_id = uuid.UUID(organization.json()["id"])
+    tracked_resources.organization_ids.add(organization_id)
+    session_id = next(iter(tracked_resources.session_ids))
+
+    redis_client = tracked_resources.redis_client
+    assert redis_client is not None
+    cache_ttl = await redis_client.ttl(auth_session_cache_key(session_id))
+    assert 1 <= cache_ttl <= 15
+    await redis_client.set(auth_session_cache_key(session_id), "1", ex=10)
+
+    async with test_database.admin_engine.begin() as connection:
+        await connection.execute(
+            update(AuthSession)
+            .where(AuthSession.id == session_id)
+            .values(revoked_at=datetime.now(UTC))
+        )
+
+    ordinary_read = await api_client.get(
+        f"/organizations/{organization_id}",
+        headers=headers,
+    )
+    assert ordinary_read.status_code == 200, ordinary_read.text
+
+    sensitive_update = await api_client.patch(
+        f"/organizations/{organization_id}",
+        json={"name": "Should Not Apply"},
+        headers=headers,
+    )
+    assert sensitive_update.status_code == 401
 
 
 @pytest.mark.asyncio
