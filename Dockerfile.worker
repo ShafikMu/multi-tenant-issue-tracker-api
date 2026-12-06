@@ -1,0 +1,20 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:${PATH}"
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir uv==0.13.7 \
+    && useradd --system --uid 10001 --create-home worker
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY --chown=10001:10001 app ./app
+
+USER 10001:10001
+
+CMD ["arq", "app.workers.settings.WorkerSettings"]

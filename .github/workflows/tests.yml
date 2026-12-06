@@ -1,0 +1,70 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/pulseboard
+      WORKER_DATABASE_URL: postgresql+asyncpg://pulseboard_worker:worker-only-password@localhost:5432/pulseboard_test
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/pulseboard_test
+      REDIS_URL: redis://localhost:6379/0
+      SECRET_KEY: ci-only-secret-key-that-is-not-used-in-production
+      PULSEBOARD_RUN_INTEGRATION: "1"
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pulseboard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pulseboard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+      - name: Lint Python sources
+        run: uv run --locked ruff check app tests alembic
+      - name: Check Python formatting
+        run: uv run --locked ruff format --check app tests alembic
+      - name: Type-check API schemas and security helpers
+        run: uv run --locked pyright
+      - name: Audit dependencies
+        run: uv run --locked pip-audit --skip-editable --timeout 60
+      - name: Create restricted application and worker roles and test database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE pulseboard_app LOGIN PASSWORD 'ci-only-password';"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE pulseboard_worker LOGIN PASSWORD 'worker-only-password';"
+          createdb -h 127.0.0.1 -U postgres pulseboard_test
+      - name: Run unit and PostgreSQL/Redis integration tests
+        run: uv run --locked python -m pytest -q --cov=app --cov-report=term --cov-fail-under=70

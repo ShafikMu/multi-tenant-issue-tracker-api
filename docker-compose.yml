@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:19-alpine
+    container_name: pulseboard_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: pulseboard
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pulseboard"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: pulseboard_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    profiles:
+      - worker
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: pulseboard_worker
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      WORKER_DATABASE_URL: "postgresql+asyncpg://pulseboard_worker:${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in .env}@db:5432/pulseboard"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 30s
+
+volumes:
+  postgres_data:
